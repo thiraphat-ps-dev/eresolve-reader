@@ -1,0 +1,709 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>ERESOLVE Reader: read npm peer dependency conflicts</title>
+<meta name="description" content="Paste an npm ERESOLVE error and read it plainly: which package wants which version, who asked for each side, and the fixes in order of safety. Runs entirely in your browser.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d64541'/%3E%3Cpath d='M9 11l7 6 7-6M16 17v7' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f6f6f4;
+    --surface-1: #ffffff;
+    --surface-2: #f1f1ee;
+    --border: #e3e3e0;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --accent: #257de0;
+    --got: #b3261e;
+    --got-bg: #fdecea;
+    --want: #0b6b2a;
+    --want-bg: #e7f5ea;
+    --warn: #8a5a00;
+    --warn-bg: #fff4d6;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #111111;
+      --surface-1: #191919;
+      --surface-2: #222222;
+      --border: #2e2e2e;
+      --text-primary: #f2f2f2;
+      --text-secondary: #a3a3a3;
+      --accent: #5aa2f0;
+      --got: #ff8a80;
+      --got-bg: #3a1a18;
+      --want: #7ddc95;
+      --want-bg: #15301c;
+      --warn: #ffcc4d;
+      --warn-bg: #3a2f10;
+    }
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: var(--page); color: var(--text-primary); font: 15px/1.5 var(--sans); }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -.01em; }
+  h2 { font-size: 17px; margin: 0; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  h3 { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); margin: 18px 0 6px; font-weight: 600; }
+  .lede { color: var(--text-secondary); margin: 0 0 24px; max-width: 64ch; }
+  .label { display: block; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); margin: 0 0 4px; }
+  textarea {
+    width: 100%; min-height: 170px; resize: vertical; padding: 12px;
+    font: 13px/1.5 var(--mono); color: var(--text-primary);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  }
+  textarea:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .bar { margin: 10px 0 6px; justify-content: space-between; }
+  button {
+    font: inherit; color: var(--text-primary); background: var(--surface-1);
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: var(--surface-2); }
+  #status { color: var(--text-secondary); font-size: 13px; }
+  .note { color: var(--text-secondary); font-size: 13px; margin: 0 0 28px; }
+  code { font: 13px/1.45 var(--mono); background: var(--surface-2); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+  code.got { background: var(--got-bg); color: var(--got); }
+  code.want { background: var(--want-bg); color: var(--want); }
+
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; margin-top: 16px; }
+  .head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .badge { font: 600 11px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; }
+  .badge.error { background: var(--got-bg); color: var(--got); }
+  .badge.warning { background: var(--warn-bg); color: var(--warn); }
+  .times { font-size: 12px; color: var(--text-secondary); margin-left: auto; }
+  .say { font-size: 16px; margin: 0; max-width: 70ch; }
+  .sub { color: var(--text-secondary); font-size: 13.5px; margin: 6px 0 0; max-width: 74ch; }
+
+  .majors { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; align-items: stretch; }
+  .mj { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 62px; padding: 6px 8px; border-radius: 8px; border: 2px solid transparent; background: var(--surface-2); color: var(--text-secondary); font: 600 14px var(--mono); }
+  .mj small { font: 10.5px var(--sans); font-weight: 400; margin-top: 1px; white-space: nowrap; }
+  .mj.ok { background: var(--want-bg); color: var(--want); }
+  .mj.found { border-color: var(--got); color: var(--got); background: var(--got-bg); }
+  .mj.found.fits { border-color: var(--want); color: var(--want); background: var(--want-bg); }
+
+  .sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 12px; }
+  .side { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+  .side.have { border-left: 3px solid var(--got); }
+  .side.need { border-left: 3px solid var(--want); }
+  .side p { margin: 0 0 6px; font-size: 13.5px; }
+  .chain { font: 13px/1.7 var(--mono); margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+  .chain li + li { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); }
+  .chain .sep { color: var(--text-secondary); padding: 0 4px; }
+  .chain .ty { font: 11px var(--sans); color: var(--text-secondary); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+  .chain .flag { font: 11px var(--sans); color: var(--got); margin-left: 6px; white-space: nowrap; }
+  .chain .root { color: var(--text-secondary); font-family: var(--sans); }
+
+  ol.fixes { margin: 0; padding: 0; list-style: none; counter-reset: fix; }
+  ol.fixes > li { counter-increment: fix; position: relative; padding: 10px 0 10px 34px; border-top: 1px solid var(--border); }
+  ol.fixes > li:first-child { border-top: 0; }
+  ol.fixes > li::before { content: counter(fix); position: absolute; left: 0; top: 11px; width: 22px; height: 22px; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font: 600 12px/22px var(--sans); text-align: center; }
+  .fixes b.t { display: block; }
+  .fixes p { margin: 2px 0 0; color: var(--text-secondary); font-size: 13.5px; max-width: 76ch; }
+  .fixes p b { color: var(--text-primary); font-weight: 600; }
+  .fixes p.caution { color: var(--warn); }
+  .cmd { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; }
+  .cmd pre { flex: 1; margin: 0; font: 12.5px/1.5 var(--mono); background: var(--surface-2); border-radius: 8px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
+  .cmd button { flex: none; font-size: 12px; padding: 5px 9px; }
+
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; margin-top: 8px; }
+  th { text-align: left; font-weight: 600; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-secondary); padding: 4px 10px 4px 0; }
+  td { padding: 7px 10px 7px 0; border-top: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; }
+  td .wants { display: block; }
+  td .wants + .wants { margin-top: 3px; }
+
+  details { margin-top: 14px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); }
+  pre.src { font: 12.5px/1.45 var(--mono); background: var(--surface-2); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 8px 0 0; }
+  .empty { color: var(--text-secondary); text-align: center; padding: 28px 0; }
+  footer { margin-top: 40px; color: var(--text-secondary); font-size: 13px; }
+  footer a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ERESOLVE Reader</h1>
+  <p class="lede">Paste an npm <code>ERESOLVE</code> error and read it plainly: which package wants which version, who asked for each side, and the fixes in order of safety.</p>
+
+  <label for="input" class="label">npm output or an eresolve-report.txt</label>
+  <textarea id="input" spellcheck="false" autocomplete="off" placeholder="npm error code ERESOLVE&#10;npm error ERESOLVE unable to resolve dependency tree&#10;npm error&#10;npm error While resolving: my-app@0.1.0&#10;npm error Found: react@18.3.1&#10;…"></textarea>
+  <div class="row bar">
+    <div class="row">
+      <button id="s1" type="button">Sample: one conflict</button>
+      <button id="s2" type="button">Sample: optional peer</button>
+      <button id="s3" type="button">Sample: --force warnings</button>
+      <button id="clear" type="button">Clear</button>
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+  </div>
+  <p class="note">Works with <code>npm ERR!</code>, <code>npm error</code> and <code>npm warn ERESOLVE</code> output from npm 7 and later, CI logs that wrap it, and the <code>eresolve-report.txt</code> file. Nothing leaves this tab: the page's Content-Security-Policy blocks every network request.</p>
+
+  <section id="out" aria-label="Conflicts"></section>
+
+  <footer>ERESOLVE Reader reads the error text only. It does not contact the npm registry or see your package.json, so it cannot tell you which newer versions exist. <a href="https://github.com/thiraphat-ps-dev/eresolve-reader">Source</a></footer>
+</main>
+
+<script>
+/*core*/
+const ER = (() => {
+  'use strict';
+
+  // ---------- semver (the subset npm ranges use) ----------
+  const V = (major, minor, patch, pre) => ({ major, minor, patch, pre: pre || [] });
+  const preParts = s => s.split('.').map(p => /^\d+$/.test(p) ? +p : p);
+
+  function parseVersion(s) {
+    const m = /^\s*v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?\s*$/.exec(s || '');
+    return m ? V(+m[1], +m[2], +m[3], m[4] ? preParts(m[4]) : []) : null;
+  }
+  function cmpPre(a, b) {
+    if (!a.length && !b.length) return 0;
+    if (!a.length) return 1;
+    if (!b.length) return -1;
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      if (a[i] === undefined) return -1;
+      if (b[i] === undefined) return 1;
+      if (a[i] === b[i]) continue;
+      const an = typeof a[i] === 'number', bn = typeof b[i] === 'number';
+      if (an !== bn) return an ? -1 : 1;
+      return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+  }
+  const cmp = (a, b) => Math.sign(a.major - b.major || a.minor - b.minor || a.patch - b.patch || cmpPre(a.pre, b.pre));
+  const fmt = v => v.major + '.' + v.minor + '.' + v.patch + (v.pre.length ? '-' + v.pre.join('.') : '');
+
+  function parsePartial(s) {
+    const m = /^v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(s);
+    if (!m) return null;
+    const n = x => (x === undefined || /[xX*]/.test(x)) ? null : +x;
+    const M = n(m[1]), mi = M === null ? null : n(m[2]), p = mi === null ? null : n(m[3]);
+    return { M, m: mi, p, pre: (p !== null && m[4]) ? preParts(m[4]) : [] };
+  }
+  const NEXT = [0]; // "<2.0.0-0": excludes prereleases of the next version too
+  function parseComparator(tok) {
+    const m = /^(\^|~>?|>=|<=|>|<|=)?(.*)$/.exec(tok);
+    const op = m[1] === '~>' ? '~' : (m[1] || '');
+    const pt = parsePartial(m[2]);
+    if (!pt) return null;
+    const lo = V(pt.M || 0, pt.m || 0, pt.p || 0, pt.pre);
+    if (pt.M === null) return (op === '<' || op === '>') ? [{ op: '<', v: V(0, 0, 0, NEXT) }] : [{ op: '>=', v: V(0, 0, 0) }];
+    const nextMajor = V(pt.M + 1, 0, 0, NEXT), nextMinor = V(pt.M, (pt.m || 0) + 1, 0, NEXT);
+    if (op === '' || op === '=') {
+      if (pt.m === null) return [{ op: '>=', v: lo }, { op: '<', v: nextMajor }];
+      if (pt.p === null) return [{ op: '>=', v: lo }, { op: '<', v: nextMinor }];
+      return [{ op: '=', v: lo }];
+    }
+    if (op === '^') {
+      let hi;
+      if (pt.M > 0 || pt.m === null) hi = nextMajor;
+      else if (pt.m > 0 || pt.p === null) hi = nextMinor;
+      else hi = V(0, 0, pt.p + 1, NEXT);
+      return [{ op: '>=', v: lo }, { op: '<', v: hi }];
+    }
+    if (op === '~') return [{ op: '>=', v: lo }, { op: '<', v: pt.m === null ? nextMajor : nextMinor }];
+    if (op === '>=') return [{ op: '>=', v: lo }];
+    if (op === '<') return [{ op: '<', v: pt.p !== null ? lo : V(lo.major, lo.minor, lo.patch, NEXT) }];
+    if (op === '>') {
+      if (pt.m === null) return [{ op: '>=', v: V(pt.M + 1, 0, 0) }];
+      if (pt.p === null) return [{ op: '>=', v: V(pt.M, pt.m + 1, 0) }];
+      return [{ op: '>', v: lo }];
+    }
+    if (pt.m === null) return [{ op: '<', v: nextMajor }];
+    if (pt.p === null) return [{ op: '<', v: nextMinor }];
+    return [{ op: '<=', v: lo }];
+  }
+  function parseRange(str) {
+    if (typeof str !== 'string') return null;
+    const sets = [];
+    for (let part of str.split('||')) {
+      part = part.trim();
+      const comps = [];
+      const hy = /^(\S+)\s+-\s+(\S+)$/.exec(part);
+      if (hy) {
+        const a = parsePartial(hy[1]), b = parsePartial(hy[2]);
+        if (!a || !b) return null;
+        comps.push({ op: '>=', v: V(a.M || 0, a.m || 0, a.p || 0, a.pre) });
+        if (b.M === null) { /* no upper bound */ }
+        else if (b.m === null) comps.push({ op: '<', v: V(b.M + 1, 0, 0, NEXT) });
+        else if (b.p === null) comps.push({ op: '<', v: V(b.M, b.m + 1, 0, NEXT) });
+        else comps.push({ op: '<=', v: V(b.M, b.m, b.p, b.pre) });
+      } else {
+        const toks = part.replace(/(\^|~>?|>=|<=|>|<|=)\s+/g, '$1').split(/\s+/).filter(Boolean);
+        for (const t of (toks.length ? toks : ['*'])) {
+          const c = parseComparator(t);
+          if (!c) return null;
+          comps.push(...c);
+        }
+      }
+      sets.push({ comps, text: part || '*' });
+    }
+    return { sets, text: str };
+  }
+  function testComp(c, v) {
+    const d = cmp(v, c.v);
+    return c.op === '=' ? d === 0 : c.op === '>' ? d > 0 : c.op === '>=' ? d >= 0 : c.op === '<' ? d < 0 : d <= 0;
+  }
+  function satisfies(v, range) {
+    return range.sets.some(s => s.comps.every(c => testComp(c, v)) &&
+      (!v.pre.length || s.comps.some(c => c.v.pre.length && c.v.major === v.major && c.v.minor === v.minor && c.v.patch === v.patch)));
+  }
+  function lowerBound(set) {
+    let lo = V(0, 0, 0);
+    for (const c of set.comps) if ((c.op === '>=' || c.op === '>' || c.op === '=') && cmp(c.v, lo) > 0) lo = c.v;
+    return lo;
+  }
+  function upperBound(set) {
+    let hi = null;
+    for (const c of set.comps) if ((c.op === '<' || c.op === '<=' || c.op === '=') && (!hi || cmp(c.v, hi.v) < 0)) hi = c;
+    return hi;
+  }
+  // Versions worth trying when asking "is there anything both ranges accept?"
+  function probes(range) {
+    const out = [];
+    for (const s of range.sets) for (const c of s.comps) {
+      const stable = V(c.v.major, c.v.minor, c.v.patch);
+      out.push(c.v, stable, V(stable.major, stable.minor, stable.patch + 1));
+      if (stable.patch > 0) out.push(V(stable.major, stable.minor, stable.patch - 1));
+      else if (stable.minor > 0) out.push(V(stable.major, stable.minor - 1, 999));
+      else if (stable.major > 0) out.push(V(stable.major - 1, 999, 999));
+    }
+    return out;
+  }
+  function intersects(a, b) {
+    return probes(a).concat(probes(b)).some(v => satisfies(v, a) && satisfies(v, b));
+  }
+  // The majors a range allows, or null when that is not a useful way to show it.
+  function majorsOf(range) {
+    const spans = [];
+    for (const s of range.sets) {
+      const lo = lowerBound(s), hi = upperBound(s);
+      let to = Infinity;
+      if (hi) to = (hi.op === '<' && hi.v.minor === 0 && hi.v.patch === 0) ? hi.v.major - 1 : hi.v.major;
+      if (to < lo.major) continue;
+      spans.push({ from: lo.major, to });
+    }
+    return spans.length ? spans : null;
+  }
+
+  // ---------- parsing npm's text ----------
+  const NAME = '((?:@[^\\/\\s@]+\\/)?[^\\s@]+)';
+  const EDGE = new RegExp('^(\\s*)(?:(peer|peerOptional|dev|optional|bundled|workspace|overridden) )?' + NAME + '@"([^"]*)" from (the root project|(.+?)@([^\\s@]+))$');
+  const NODE = new RegExp('^' + NAME + '@(\\S+)$');
+  const MORE = /^(\s*)(\d+) more \((.*)\)$/;
+  const PATHISH = /^\s*\S+$/;
+
+  function cleanLines(text) {
+    return text.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/).map(raw => {
+      const m = /^.*?\bnpm (ERR!|error|WARN|warn)(?: (.*))?$/.exec(raw);
+      if (m) return { level: /^e/i.test(m[1]) ? 'error' : 'warning', text: (m[2] || '').replace(/\s+$/, '') };
+      return { level: null, text: raw.replace(/\s+$/, '') };
+    });
+  }
+  function parseNode(s) {
+    const m = NODE.exec(s.trim());
+    return m ? { name: m[1], version: m[2] } : { name: s.trim(), version: null };
+  }
+  const newNode = (name, version, root) => ({ root: !!root, name, version, location: null, dependents: [], more: null });
+
+  // Lines under "Found:", "Could not resolve dependency:" or "Conflicting peer dependency:".
+  // Each edge line says who depends on the thing above it; indentation nests them.
+  function parseTree(lines) {
+    const top = newNode(null, null);
+    const stack = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let m;
+      if ((m = EDGE.exec(line))) {
+        const indent = m[1].length;
+        const edge = { type: m[2] || 'prod', name: m[3], spec: m[4], from: m[5] === 'the root project' ? newNode(null, null, true) : newNode(m[6], m[7]) };
+        while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+        (stack.length ? stack[stack.length - 1].edge.from : top).dependents.push(edge);
+        stack.push({ indent, edge });
+      } else if ((m = MORE.exec(line))) {
+        let owner = top;
+        for (const s of stack) if (s.indent < m[1].length) owner = s.edge.from;
+        owner.more = { count: +m[2], names: m[3].split(/,\s*/).filter(Boolean) };
+      } else {
+        const indent = line.length - line.trimStart().length;
+        let hit = null;
+        for (const s of stack) if (s.indent === indent) hit = s;
+        if (hit) hit.edge.from.location = line.trim();
+        else if (!stack.length && !top.location) top.location = line.trim();
+      }
+    }
+    return top;
+  }
+
+  function parse(text) {
+    const lines = cleanLines(text);
+    const blocks = [], seen = new Map();
+    let cur = null, section = null, header = null;
+    const close = () => {
+      if (cur) {
+        const b = { kind: cur.kind, header: cur.header, resolving: cur.resolving, found: null, edge: null, conflicting: null, raw: cur.raw.join('\n').replace(/\n+$/, ''), times: 1 };
+        if (cur.foundNode) { const t = parseTree(cur.sec.found); b.found = Object.assign(t, cur.foundNode); }
+        if (cur.sec.edge.length) b.edge = parseTree(cur.sec.edge).dependents[0] || null;
+        if (cur.conflictNode) { const t = parseTree(cur.sec.conflict); b.conflicting = Object.assign(t, cur.conflictNode); }
+        if (b.found || b.edge) {
+          const key = [b.kind, b.resolving.name, b.resolving.version, b.found && b.found.name, b.found && b.found.version, b.edge && b.edge.name, b.edge && b.edge.spec, b.edge && b.edge.from.name, b.edge && b.edge.from.version].join('|');
+          if (seen.has(key)) seen.get(key).times++;
+          else { seen.set(key, b); blocks.push(b); }
+        }
+      }
+      cur = null; section = null;
+    };
+    for (const { level, text: t } of lines) {
+      const s = t.trim();
+      let m;
+      if ((m = /^ERESOLVE (.+)$/.exec(s))) { close(); header = m[1]; continue; }
+      if ((m = /^While resolving: (.+)$/.exec(s))) {
+        close();
+        cur = { kind: (level === 'warning' || /overriding/.test(header || '')) ? 'warning' : 'error', header, resolving: parseNode(m[1]), sec: { found: [], edge: [], conflict: [] }, raw: [t] };
+        continue;
+      }
+      if (!cur) continue;
+      if (/^Fix the upstream dependency conflict/.test(s)) { close(); continue; }
+      if ((m = /^Found: (.+)$/.exec(s))) { cur.foundNode = parseNode(m[1]); section = 'found'; cur.raw.push(t); continue; }
+      if (/^Could not resolve dependency:/.test(s)) { section = 'edge'; cur.raw.push(t); continue; }
+      if ((m = /^Conflicting peer dependency: (.+)$/.exec(s))) { cur.conflictNode = parseNode(m[1]); section = 'conflict'; cur.raw.push(t); continue; }
+      if (!s) { cur.raw.push(''); continue; }
+      if (section && (EDGE.test(t) || MORE.test(t) || PATHISH.test(t))) { cur.sec[section].push(t); cur.raw.push(t); continue; }
+      close();
+    }
+    close();
+    return blocks;
+  }
+
+  // ---------- working out what a block means ----------
+  // The path from the project down to the package an edge points at.
+  function chainOf(edge) {
+    const path = [];
+    for (let e = edge; e; e = e.from.root ? null : e.from.dependents[0]) path.unshift(e);
+    return { path, complete: !!(path.length && path[0].from.root) };
+  }
+  const label = n => n.root ? 'your project' : n.name + (n.version ? '@' + n.version : '');
+
+  function installSpec(name, range) {
+    let best = range.sets[0];
+    for (const s of range.sets) if (cmp(lowerBound(s), lowerBound(best)) > 0) best = s;
+    const lo = lowerBound(best);
+    if (lo.major > 0 && majorsOf({ sets: [best] })) return name + '@' + lo.major;
+    return name + '@"' + best.text + '"';
+  }
+
+  function analyse(b) {
+    const a = { name: (b.edge || b.found).name, dir: 'unknown', ok: null, wanter: null, direct: false, top: null, holders: [], blockers: [], disagree: [], rootAsks: null, candidate: null, candidateCmd: null, majors: null, optional: false, peer: false };
+    const foundV = b.found ? parseVersion(b.found.version) : null;
+    const range = b.edge ? parseRange(b.edge.spec) : null;
+    a.foundV = foundV; a.range = range;
+    if (b.edge) {
+      a.wanter = b.edge.from;
+      a.optional = b.edge.type === 'peerOptional';
+      a.peer = b.edge.type === 'peer' || b.edge.type === 'peerOptional';
+      const ch = chainOf(b.edge);
+      a.direct = b.edge.from.root || b.edge.from.dependents.some(e => e.from.root);
+      if (!a.direct && ch.complete && ch.path.length > 1) a.top = ch.path[0].name;
+    }
+    if (foundV && range && b.found.name === b.edge.name) {
+      a.ok = satisfies(foundV, range);
+      if (a.ok) a.dir = 'match';
+      else {
+        const lows = range.sets.map(lowerBound);
+        const minLow = lows.reduce((x, y) => cmp(x, y) <= 0 ? x : y), maxLow = lows.reduce((x, y) => cmp(x, y) >= 0 ? x : y);
+        a.dir = cmp(foundV, minLow) < 0 ? 'behind' : cmp(foundV, maxLow) > 0 ? 'ahead' : 'gap';
+      }
+      a.majors = majorsOf(range);
+    }
+    if (b.found) {
+      for (const e of b.found.dependents) {
+        const r = parseRange(e.spec);
+        const h = { edge: e, okWithFound: r && foundV ? satisfies(foundV, r) : null, okWithWanted: r && range ? intersects(r, range) : null };
+        a.holders.push(h);
+        if (e.from.root) a.rootAsks = e;
+        else if (h.okWithWanted === false) a.blockers.push(e);
+        if (h.okWithFound === false) a.disagree.push(e);
+      }
+    }
+    if (b.conflicting && b.conflicting.version) {
+      a.candidate = b.conflicting.version;
+      a.candidateCmd = a.name + '@' + b.conflicting.version;
+    } else if (range) {
+      a.candidateCmd = installSpec(a.name, range);
+    }
+    return a;
+  }
+
+  // Several conflicts about the same package: is there one version they would all take?
+  function summarise(blocks) {
+    const groups = new Map();
+    for (const b of blocks) {
+      if (!b.edge || !b.found) continue;
+      const g = groups.get(b.found.name) || { name: b.found.name, found: b.found.version, wants: [], candidates: [] };
+      if (!g.wants.some(w => w.by === label(b.edge.from) && w.spec === b.edge.spec)) g.wants.push({ by: label(b.edge.from), spec: b.edge.spec });
+      if (b.conflicting && b.conflicting.version) g.candidates.push(b.conflicting.version);
+      groups.set(g.name, g);
+    }
+    const out = [];
+    for (const g of groups.values()) {
+      const ranges = g.wants.map(w => parseRange(w.spec));
+      g.common = null;
+      g.checked = ranges.every(Boolean);
+      if (g.checked) {
+        let pool = g.candidates.map(parseVersion).filter(Boolean);
+        for (const r of ranges) pool = pool.concat(probes(r).filter(v => !v.pre.length && v.patch !== 999 && v.minor !== 999));
+        const fits = pool.filter(v => ranges.every(r => satisfies(v, r))).sort(cmp);
+        if (fits.length) {
+          const best = fits[fits.length - 1];
+          g.common = { version: fmt(best), major: best.major, exact: g.candidates.includes(fmt(best)) };
+        }
+      }
+      out.push(g);
+    }
+    return out;
+  }
+
+  return { parseVersion, parseRange, satisfies, intersects, majorsOf, cmp, fmt, parse, parseTree, chainOf, analyse, summarise, installSpec, label };
+})();
+if (typeof module !== 'undefined') module.exports = ER;
+
+/*ui*/
+if (typeof document !== 'undefined') (() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const k in (attrs || {})) {
+      if (k === 'class') el.className = attrs[k];
+      else el.setAttribute(k, attrs[k]);
+    }
+    for (const kid of kids.flat(Infinity)) if (kid !== null && kid !== undefined && kid !== false) el.append(kid);
+    return el;
+  }
+  const code = (t, cls) => h('code', cls ? { class: cls } : null, t);
+  const pkg = n => h('b', null, n.root ? 'your project' : n.name + (n.version ? ' ' + n.version : ''));
+
+  function copy(text, btn) {
+    const done = () => { btn.textContent = 'Copied'; setTimeout(() => { btn.textContent = 'Copy'; }, 1200); };
+    const fallback = () => {
+      const ta = h('textarea', { style: 'position:fixed;opacity:0' }); ta.value = text;
+      document.body.append(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      ta.remove();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
+  }
+  function cmd(text) {
+    const btn = h('button', { type: 'button', 'aria-label': 'Copy to clipboard' }, 'Copy');
+    btn.addEventListener('click', () => copy(text, btn));
+    return h('div', { class: 'cmd' }, h('pre', null, text), btn);
+  }
+  const TYPE_WORD = { prod: '', dev: 'dev', peer: 'peer', peerOptional: 'optional peer', optional: 'optional', bundled: 'bundled', workspace: 'workspace', overridden: 'overridden' };
+
+  function chainLine(edge, flag) {
+    const { path, complete } = ER.chainOf(edge);
+    const li = h('li');
+    li.append(h('span', { class: 'root' }, complete ? 'your project' : ER.label(path[0].from) + ' (npm cut the list here)'));
+    for (const e of path) {
+      li.append(h('span', { class: 'sep' }, '→'));
+      if (TYPE_WORD[e.type]) li.append(h('span', { class: 'ty' }, TYPE_WORD[e.type]));
+      li.append(e.name + ' ', code(e.spec || '*'));
+    }
+    if (flag) li.append(h('span', { class: 'flag' }, flag));
+    return li;
+  }
+
+  function majorsRow(a) {
+    if (!a.majors || !a.foundV) return null;
+    const allowed = new Set();
+    let open = null;
+    for (const s of a.majors) {
+      if (s.to === Infinity) { open = open === null ? s.from : Math.min(open, s.from); continue; }
+      if (s.to - s.from > 12) return null;
+      for (let i = s.from; i <= s.to; i++) allowed.add(i);
+    }
+    const fm = a.foundV.major;
+    const nums = [...allowed, fm];
+    if (open !== null) nums.push(open);
+    const lo = Math.min(...nums), hi = Math.max(...nums);
+    if (hi - lo > 12 || hi === 0) return null;
+    const row = h('div', { class: 'majors', role: 'img', 'aria-label': 'Major versions of ' + a.name + ': which are allowed and which is installed' });
+    for (let i = lo; i <= hi; i++) {
+      const ok = allowed.has(i) || (open !== null && i >= open);
+      const found = i === fm;
+      const plus = open !== null && i === hi && i >= open ? '+' : '';
+      const word = found ? (a.ok ? 'installed' : 'installed ✕') : ok ? 'allowed' : 'not allowed';
+      row.append(h('div', { class: 'mj' + (ok ? ' ok' : '') + (found ? ' found' + (a.ok ? ' fits' : '') : '') }, i + plus, h('small', null, word)));
+    }
+    return row;
+  }
+
+  function overridesSnippet(a, b) {
+    const inner = {}; inner[a.name] = a.rootAsks ? '$' + a.name : (b.found.version || '*');
+    const outer = {}; outer[a.wanter.name] = inner;
+    return JSON.stringify({ overrides: outer }, null, 2).replace(/^\{\n|\n\}$/g, '').replace(/^ {2}/gm, '');
+  }
+
+  function fixes(a, b) {
+    const list = [];
+    const w = a.wanter, wName = w && !w.root ? w.name : null;
+    const fv = b.found && b.found.version;
+    const item = (title, ...body) => list.push(h('li', null, h('b', { class: 't' }, title), body));
+    const p = (...k) => h('p', null, k);
+    const names = edges => edges.map((e, i) => [i ? ', ' : '', h('b', null, ER.label(e.from)), ' (wants ', code(e.spec), ')']);
+
+    if (a.dir === 'behind') {
+      const body = [p(wName ? [h('b', null, wName), ' needs a newer ', a.name, ' than the one installed.'] : ['A newer ', a.name, ' is needed.'],
+        a.rootAsks ? [' Your package.json asks for ', code(a.rootAsks.spec), ', and this command rewrites it.'] : '')];
+      if (a.blockers.length) body.push(h('p', { class: 'caution' }, 'Held back by ', names(a.blockers), '. Update or remove those first.'));
+      body.push(cmd('npm install ' + a.candidateCmd));
+      item('Update ' + a.name, body);
+      if (wName) item('Or use an older ' + (a.top || wName), p('Pick a release of ', h('b', null, wName), ' whose peer range still includes ', a.name, ' ', fv, '.'), cmd('npm view ' + wName + ' versions'));
+    } else {
+      if (wName) {
+        const target = a.top || wName;
+        item('Update ' + target,
+          a.top ? p(pkg(w), ' is not something you installed directly. It comes in through ', h('b', null, a.top), ', so that is the package to update.') : null,
+          p('A newer ', h('b', null, wName), ' may already accept ', a.name, ' ', fv || 'this version', '. Check what the latest one asks for, and install it if ', a.name, a.foundV ? ' ' + a.foundV.major : '', ' is in the list.'),
+          cmd('npm view ' + wName + '@latest peerDependencies'),
+          cmd('npm install ' + target + '@latest'));
+      }
+      if (a.candidateCmd && a.dir !== 'match') {
+        const body = [p('Install a version ', wName ? h('b', null, wName) : 'the range', ' accepts', a.candidate ? [' (npm found ', code(a.candidate), ')'] : '', '.',
+          a.rootAsks ? [' Your package.json asks for ', code(a.rootAsks.spec), ', and this command rewrites it.'] : '')];
+        if (a.blockers.length) body.push(h('p', { class: 'caution' }, 'This would break ', names(a.blockers), ', so those would have to move too.'));
+        if (b.found && b.found.more) body.push(p(b.found.more.count, ' more package', b.found.more.count === 1 ? '' : 's', ' depend on ', a.name, ' (', b.found.more.names.join(', '), '). npm did not print their ranges, so check them before going back.'));
+        body.push(cmd('npm install ' + a.candidateCmd));
+        item((a.dir === 'ahead' ? 'Or go back to an older ' : 'Or move to a different ') + a.name, body);
+      }
+    }
+
+    if (wName && a.peer && b.found) {
+      item('Tell npm this pair is fine',
+        p('An override in package.json makes npm treat ', h('b', null, wName), ' as if it asked for ', a.rootAsks ? 'the same ' + a.name + ' your project uses' : a.name + ' ' + fv, '. Nothing checks that it really works, so try the parts of your app that use ', wName, ' afterwards.'),
+        cmd(overridesSnippet(a, b)));
+    }
+    item('Last resort: --legacy-peer-deps',
+      p('This switches off peer dependency checks for the whole install, not only for this pair, so later conflicts pass silently too. It has to be used on every install, including CI, or set once in ', code('.npmrc'), '. ', code('--force'), ' goes further and also overrides other protections.'),
+      cmd('npm install --legacy-peer-deps'),
+      cmd('echo "legacy-peer-deps=true" >> .npmrc'));
+    return h('ol', { class: 'fixes' }, list);
+  }
+
+  function sentence(a, b) {
+    const w = a.wanter, fv = b.found && b.found.version;
+    if (!b.edge) return h('p', { class: 'say' }, 'npm found ', h('b', null, b.found.name + ' ' + fv), ' but did not say what it clashes with.');
+    const need = [pkg(w), ' ', a.optional ? 'works with' : 'needs', ' ', h('b', null, a.name), ' ', code(b.edge.spec, 'want')];
+    if (!b.found || b.found.name !== b.edge.name) return h('p', { class: 'say' }, need, ', and npm could not find a place for it.');
+    if (a.ok) return h('p', { class: 'say' }, need, ' and ', code(fv, 'want'), ' is installed, which is inside that range. The clash comes from where the packages sit in the tree, not from the numbers.');
+    return h('p', { class: 'say' }, need, ', but ', b.kind === 'warning' ? 'npm installed ' : '', code(fv, 'got'), b.kind === 'warning' ? ' anyway.' : ' is what the rest of the tree uses.');
+  }
+
+  function explain(a, b) {
+    const out = [];
+    const w = a.wanter;
+    const wName = w && !w.root ? w.name : 'the package';
+    const wFull = w && !w.root ? w.name + (w.version ? ' ' + w.version : '') : 'the package';
+    if (a.dir === 'ahead') out.push(a.name + ' ' + b.found.version + ' is newer than anything ' + wFull + ' says it supports. Usually that means ' + wName + ' was released before this version existed.');
+    if (a.dir === 'behind') out.push(a.name + ' ' + b.found.version + ' is older than the oldest version ' + wFull + ' accepts.');
+    if (a.dir === 'gap') out.push(a.name + ' ' + b.found.version + ' falls between the versions ' + wFull + ' accepts.');
+    if (a.optional) out.push('This is an optional peer: ' + wName + ' runs without ' + a.name + ', but when ' + a.name + ' is installed it has to be a version in the range.');
+    if (b.kind === 'warning') out.push('This is a warning, not a failure: npm overrode the request and kept going, so ' + wName + ' now runs against a version it never declared support for.');
+    return out.length ? h('p', { class: 'sub' }, out.join(' ')) : null;
+  }
+
+  function card(b) {
+    const a = ER.analyse(b);
+    const el = h('article', { class: 'card' });
+    el.append(h('div', { class: 'head' },
+      h('span', { class: 'badge ' + b.kind }, b.kind === 'warning' ? 'WARNING' : 'ERROR'),
+      h('h2', null, a.name, a.wanter && !a.wanter.root ? [' vs ', a.wanter.name] : ''),
+      b.times > 1 ? h('span', { class: 'times' }, 'printed ' + b.times + ' times') : null));
+    for (const part of [sentence(a, b), explain(a, b), majorsRow(a)]) if (part) el.append(part);
+
+    el.append(h('h3', null, 'Who asked for each side'));
+    const sides = h('div', { class: 'sides' });
+    if (b.found) {
+      const ul = h('ul', { class: 'chain' });
+      for (const hd of a.holders) ul.append(chainLine(hd.edge, hd.okWithFound === false ? 'also not satisfied' : null));
+      if (b.found.more) ul.append(h('li', null, h('span', { class: 'root' }, 'and ' + b.found.more.count + ' more: ' + b.found.more.names.join(', '))));
+      if (!a.holders.length && !b.found.more) ul.append(h('li', null, h('span', { class: 'root' }, 'npm did not list who asked for it.')));
+      sides.append(h('div', { class: 'side have' }, h('p', null, 'In the tree: ', h('b', null, b.found.name), ' ', code(b.found.version || '?', a.ok ? 'want' : 'got')), ul));
+    }
+    if (b.edge) {
+      sides.append(h('div', { class: 'side need' }, h('p', null, 'Asked for: ', h('b', null, b.edge.name), ' ', code(b.edge.spec, 'want')), h('ul', { class: 'chain' }, chainLine(b.edge))));
+    }
+    el.append(sides);
+    if (b.edge) el.append(h('h3', null, 'What you can do, safest first'), fixes(a, b));
+    el.append(h('details', null, h('summary', null, 'Original text'), h('pre', { class: 'src' }, b.raw)));
+    return el;
+  }
+
+  function summary(blocks) {
+    const groups = ER.summarise(blocks);
+    if (blocks.length < 2 || !groups.length) return null;
+    const tbody = h('tbody');
+    for (const g of groups) {
+      let verdict;
+      if (!g.checked) verdict = 'Could not compare these ranges.';
+      else if (g.common) verdict = g.common.exact ? ['All of them accept ', code(g.common.version, 'want'), '.'] : ['All of them accept ', g.name, ' ', code(String(g.common.major), 'want'), '.'];
+      else verdict = 'No single version satisfies all of them. One of these packages has to be updated or replaced.';
+      tbody.append(h('tr', null,
+        h('td', null, h('b', null, g.name), ' ', code(g.found || '?', 'got')),
+        h('td', null, g.wants.map(w => h('span', { class: 'wants' }, w.by + ' ', code(w.spec)))),
+        h('td', null, verdict)));
+    }
+    return h('article', { class: 'card' },
+      h('div', { class: 'head' }, h('h2', null, blocks.length + ' conflicts, ' + groups.length + ' package' + (groups.length === 1 ? '' : 's') + ' at the centre')),
+      h('table', null, h('thead', null, h('tr', null, h('th', null, 'Installed'), h('th', null, 'Who wants what'), h('th', null, 'One version for all?'))), tbody));
+  }
+
+  function render() {
+    const text = $('input').value, out = $('out');
+    out.textContent = '';
+    if (!text.trim()) { $('status').textContent = ''; return; }
+    const blocks = ER.parse(text);
+    if (!blocks.length) {
+      $('status').textContent = 'No ERESOLVE conflict found';
+      out.append(h('p', { class: 'empty' }, 'No conflict found in that text. Paste the part of the npm output that starts with "While resolving:".'));
+      return;
+    }
+    const errs = blocks.filter(b => b.kind === 'error').length, warns = blocks.length - errs;
+    $('status').textContent = blocks.length + (blocks.length === 1 ? ' conflict' : ' conflicts') + ' (' + [errs ? errs + (errs === 1 ? ' error' : ' errors') : '', warns ? warns + (warns === 1 ? ' warning' : ' warnings') : ''].filter(Boolean).join(', ') + ')';
+    const top = summary(blocks);
+    if (top) out.append(top);
+    for (const b of blocks) out.append(card(b));
+  }
+
+  const P = (prefix, lines) => lines.map(l => prefix + (l ? ' ' + l : '')).join('\n');
+  const TAIL = ['', 'Fix the upstream dependency conflict, or retry', 'this command with --force or --legacy-peer-deps', 'to accept an incorrect (and potentially broken) dependency resolution.'];
+  const S1 = P('npm error', ['code ERESOLVE', 'ERESOLVE unable to resolve dependency tree', '', 'While resolving: shop-web@0.1.0', 'Found: react@18.3.1', 'node_modules/react', '  react@"^18.2.0" from the root project', '', 'Could not resolve dependency:', 'peer react@"^16.8.5 || ^17.0.0" from react-beautiful-dnd@13.1.0', 'node_modules/react-beautiful-dnd', '  react-beautiful-dnd@"13.1.0" from the root project'].concat(TAIL, ['', '', 'For a full report see:', '/Users/you/.npm/_logs/2026-12-11T05_24_12_886Z-eresolve-report.txt']));
+  const S2 = P('npm error', ['code ERESOLVE', 'ERESOLVE could not resolve', '', 'While resolving: react-scripts@5.0.1', 'Found: typescript@5.9.3', 'node_modules/typescript', '  typescript@"^5.6.0" from the root project', '', 'Could not resolve dependency:', 'peerOptional typescript@"^3.2.1 || ^4" from react-scripts@5.0.1', 'node_modules/react-scripts', '  react-scripts@"5.0.1" from the root project', '', 'Conflicting peer dependency: typescript@4.9.5', 'node_modules/typescript', '  peerOptional typescript@"^3.2.1 || ^4" from react-scripts@5.0.1', '  node_modules/react-scripts', '    react-scripts@"5.0.1" from the root project'].concat(TAIL));
+  const warnBlock = (who, whoSpec, name, spec, conflict) => {
+    const bare = who.replace(/@[^@]+$/, '');
+    return ['ERESOLVE overriding peer dependency', 'While resolving: ' + who, 'Found: ' + name + '@19.3.1', 'node_modules/' + name, '  peer ' + name + '@"^16.8.0 || ^17.0.0" from @material-ui/styles@4.11.5', '  node_modules/@material-ui/core/node_modules/@material-ui/styles', '    @material-ui/styles@"^4.11.5" from @material-ui/core@4.12.4', '    node_modules/@material-ui/core', '', 'Could not resolve dependency:', 'peer ' + name + '@"' + spec + '" from ' + who, 'node_modules/' + bare, '  ' + bare + '@"' + whoSpec + '" from the root project', '', 'Conflicting peer dependency: ' + name + '@' + conflict, 'node_modules/' + name, '  peer ' + name + '@"' + spec + '" from ' + who, '  node_modules/' + bare, '    ' + bare + '@"' + whoSpec + '" from the root project'];
+  };
+  const S3 = P('npm warn', ['using --force Recommended protections disabled.'].concat(
+    warnBlock('@material-ui/core@4.12.4', '^4.12.4', 'react', '^16.8.0 || ^17.0.0', '17.0.2'),
+    warnBlock('@material-ui/core@4.12.4', '^4.12.4', 'react-dom', '^16.8.0 || ^17.0.0', '17.0.2'),
+    warnBlock('react-beautiful-dnd@13.1.1', '13.1.1', 'react', '^16.8.5 || ^17.0.0 || ^18.0.0', '18.3.1'),
+    warnBlock('react-beautiful-dnd@13.1.1', '13.1.1', 'react-dom', '^16.8.5 || ^17.0.0 || ^18.0.0', '18.3.1')));
+
+  let timer;
+  $('input').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(render, 120); });
+  const load = s => () => { $('input').value = s; render(); };
+  $('s1').addEventListener('click', load(S1));
+  $('s2').addEventListener('click', load(S2));
+  $('s3').addEventListener('click', load(S3));
+  $('clear').addEventListener('click', () => { $('input').value = ''; render(); $('input').focus(); });
+})();
+</script>
+</body>
+</html>
