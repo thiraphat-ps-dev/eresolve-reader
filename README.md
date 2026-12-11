@@ -2,6 +2,8 @@
 
 Paste an npm `ERESOLVE` error and read it plainly: which package wants which version, who asked for each side, and the fixes in order of safety.
 
+**Live:** https://thiraphat-ps-dev.github.io/eresolve-reader/
+
 One HTML file. No build step, no dependencies, no network requests.
 
 ## What it does
